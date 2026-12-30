@@ -590,6 +590,7 @@ def minimax_h3_denoise_loop(
             device=device,
         )
     reference_kv_state = None
+    video_refined_text = None
     try:
         create_reference_kv_state = getattr(model, "create_reference_kv_state", None)
         if callable(create_reference_kv_state):
@@ -604,6 +605,12 @@ def minimax_h3_denoise_loop(
             positive.static_kwargs["reference_kv_state"] = reference_kv_state
         if reference_isolation is not None:
             positive.static_kwargs[REFERENCE_ISOLATION_STATE] = reference_isolation
+
+        from .video_refined_text_recovery import make_video_refined_text
+
+        video_refined_text = make_video_refined_text(model, positive, base, reference_kv_state, reference_isolation)
+        if video_refined_text is not None:
+            positive.static_kwargs["refined_text"] = video_refined_text
 
         adapter = MiniMaxH3Model(
             model,
@@ -662,6 +669,9 @@ def minimax_h3_denoise_loop(
             )
     finally:
         minimax_h3_publish_denoise_progress(None, None, None)
+        if video_refined_text is not None:
+            video_refined_text.clear()
+            positive.static_kwargs.pop("refined_text", None)
         positive.static_kwargs.pop("reference_kv_state", None)
         positive.static_kwargs.pop(REFERENCE_ISOLATION_STATE, None)
         try:

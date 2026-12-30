@@ -37,6 +37,7 @@ from .chunked_decode import decode_h3_chunks
 from .offline_quantization import OfflineComponentCheckpoint, load_offline_vae_weights
 from .ops import install_h3_vae_encoder_fusion, install_h3_vae_optimizations
 from .packed_tokens import minimax_h3_patchify_video_latent
+from .reference_latent_recovery import normalize_sampled_reference, prepare_reference_stats
 from .vae_mxfp8 import install_h3_vae_mxfp8, resolve_h3_vae_mxfp8
 from .vae_temporal import install_temporal_stream_patches
 
@@ -535,6 +536,7 @@ class MiniMaxH3VideoVAE(nn.Module, DistributedVaeMixin):
         if decoder_quant is not None and offline_checkpoint is not None:
             raise ValueError("offline video_vae weights cannot be combined with online video_vae MXFP8")
         self.config_dict = _load_component_config(component_path)
+        prepare_reference_stats(self)
         _check_trust_remote_code(component_path, self.config_dict, trust_remote_code)
         if self.encode_only:
             self.remote = _load_video_vae_encoder(component_path, self.config_dict)
@@ -1253,6 +1255,14 @@ class MiniMaxH3VideoVAE(nn.Module, DistributedVaeMixin):
         # happen on CPU in FP32 after the sampled encode. The condition noise
         # path is sensitive enough that doing these elementwise operations on
         # CUDA can noticeably change the final conditioned video.
+        if os.environ.get("VLLM_OMNI_H3_VAE_REF_STATS_CACHE") == "1" or os.environ.get("VLLM_OMNI_H3_VAE_REF_DEVICE_NORM") == "1":
+            if latent.ndim == 4:
+                latent = latent[None]
+            return minimax_h3_patchify_video_latent(
+                normalize_sampled_reference(self, latent),
+                patch_size=(1, 2, 2),
+            ).float()
+
         latent = latent.float().cpu()
         if latent.ndim == 4:
             latent = latent[None]
@@ -1431,6 +1441,23 @@ class MiniMaxH3VideoVAE(nn.Module, DistributedVaeMixin):
         finally:
             if previous_dtype != torch.float32:
                 self.to(previous_dtype)
+
+        if os.environ.get("VLLM_OMNI_H3_VAE_REF_STATS_CACHE") == "1" or os.environ.get("VLLM_OMNI_H3_VAE_REF_DEVICE_NORM") == "1":
+            if latent.ndim == 4:
+                latent = latent[None]
+            channels = int(self.config_dict["latent_channels"])
+            if latent.ndim != 5 or int(latent.shape[1]) != channels:
+                raise ValueError(f"unexpected reference video latent shape {tuple(latent.shape)}")
+            shape = (
+                int(latent.shape[2]),
+                int(latent.shape[3]),
+                int(latent.shape[4]),
+            )
+            rows = minimax_h3_patchify_video_latent(
+                normalize_sampled_reference(self, latent),
+                patch_size=(1, 2, 2),
+            ).float()
+            return rows, shape
 
         latent = latent.float().cpu()
         if latent.ndim == 4:

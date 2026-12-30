@@ -1706,6 +1706,12 @@ class MiniMaxH3DiTModel(nn.Module):
         else:
             audio_embed, _ = self.audio_patch_proj(audio_rows)
 
+        from .video_refined_text_recovery import VideoRefinedText
+
+        if isinstance(refined_text, VideoRefinedText) and not refined_text.prepare(
+            self, text_embeddings_selected, refiner_cu_seqlens, refiner_max_seqlen, text_pos, num_requests, attention_layout
+        ):
+            refined_text = None
         text_embed = None if refined_text is None or attention_layout is not None else refined_text.rows
         if text_embed is None and text_embeddings_selected.shape[0] == 0:
             # A document without text rows: its condition K/V come from a cache.
